@@ -187,8 +187,14 @@ public class Main {
             }
 
             @Override
-            public void onStop() {
-                System.out.println("\n计时已停止，本次计时不会被记录");
+            public void onStop(FocusRecord record) {
+                String typeStr = record.getType() == FocusRecord.RecordType.WORK ? "工作" : "休息";
+                System.out.println("\n\n========================================");
+                System.out.println("      " + typeStr + "计时已中断");
+                System.out.println("========================================");
+                System.out.println("实际工作时间: " + record.formatActualWorkSeconds());
+                System.out.println("记录已保存到: " + dataPersistence.getDataFilePath());
+                showTodayFocusTime();
                 currentTimer = null;
             }
 

@@ -9,11 +9,15 @@ public class FocusRecord {
 
     private String id;
     private RecordType type;
-    private int duration;
+    private int totalDuration;
+    private int actualWorkSeconds;
     private LocalDateTime startTime;
     private LocalDateTime endTime;
     private String date;
     private boolean completed;
+    private int pauseCount;
+    private int totalPauseSeconds;
+    private boolean interrupted;
 
     public enum RecordType {
         WORK,
@@ -23,13 +27,17 @@ public class FocusRecord {
     public FocusRecord() {
     }
 
-    public FocusRecord(RecordType type, int duration, LocalDateTime startTime) {
+    public FocusRecord(RecordType type, int totalDuration, LocalDateTime startTime) {
         this.id = generateId();
         this.type = type;
-        this.duration = duration;
+        this.totalDuration = totalDuration;
+        this.actualWorkSeconds = 0;
         this.startTime = startTime;
         this.date = startTime.format(DATE_FORMATTER);
         this.completed = false;
+        this.pauseCount = 0;
+        this.totalPauseSeconds = 0;
+        this.interrupted = false;
     }
 
     private String generateId() {
@@ -52,12 +60,20 @@ public class FocusRecord {
         this.type = type;
     }
 
-    public int getDuration() {
-        return duration;
+    public int getTotalDuration() {
+        return totalDuration;
     }
 
-    public void setDuration(int duration) {
-        this.duration = duration;
+    public void setTotalDuration(int totalDuration) {
+        this.totalDuration = totalDuration;
+    }
+
+    public int getActualWorkSeconds() {
+        return actualWorkSeconds;
+    }
+
+    public void setActualWorkSeconds(int actualWorkSeconds) {
+        this.actualWorkSeconds = actualWorkSeconds;
     }
 
     public LocalDateTime getStartTime() {
@@ -92,25 +108,81 @@ public class FocusRecord {
         this.completed = completed;
     }
 
-    public String formatDuration() {
-        int hours = duration / 3600;
-        int minutes = (duration % 3600) / 60;
-        int seconds = duration % 60;
+    public int getPauseCount() {
+        return pauseCount;
+    }
+
+    public void setPauseCount(int pauseCount) {
+        this.pauseCount = pauseCount;
+    }
+
+    public int getTotalPauseSeconds() {
+        return totalPauseSeconds;
+    }
+
+    public void setTotalPauseSeconds(int totalPauseSeconds) {
+        this.totalPauseSeconds = totalPauseSeconds;
+    }
+
+    public boolean isInterrupted() {
+        return interrupted;
+    }
+
+    public void setInterrupted(boolean interrupted) {
+        this.interrupted = interrupted;
+    }
+
+    public void incrementPauseCount() {
+        this.pauseCount++;
+    }
+
+    public void addPauseSeconds(int seconds) {
+        this.totalPauseSeconds += seconds;
+    }
+
+    private String formatSeconds(int seconds) {
+        int hours = seconds / 3600;
+        int minutes = (seconds % 3600) / 60;
+        int secs = seconds % 60;
 
         if (hours > 0) {
-            return String.format("%02d:%02d:%02d", hours, minutes, seconds);
+            return String.format("%02d:%02d:%02d", hours, minutes, secs);
         } else {
-            return String.format("%02d:%02d", minutes, seconds);
+            return String.format("%02d:%02d", minutes, secs);
         }
+    }
+
+    public String formatTotalDuration() {
+        return formatSeconds(totalDuration);
+    }
+
+    public String formatActualWorkSeconds() {
+        return formatSeconds(actualWorkSeconds);
     }
 
     @Override
     public String toString() {
-        return String.format("[%s] %s - 时长: %s - 开始: %s - 完成: %s",
+        String status;
+        if (completed) {
+            status = "已完成";
+        } else if (interrupted) {
+            status = "已中断(" + formatActualWorkSeconds() + ")";
+        } else {
+            status = "进行中";
+        }
+
+        String pauseInfo = "";
+        if (pauseCount > 0) {
+            pauseInfo = String.format(" - 暂停:%d次(%s)", pauseCount, formatSeconds(totalPauseSeconds));
+        }
+
+        return String.format("[%s] %s - 设置:%s - 实际:%s - 开始:%s - %s%s",
                 date,
                 type == RecordType.WORK ? "工作" : "休息",
-                formatDuration(),
+                formatTotalDuration(),
+                formatActualWorkSeconds(),
                 startTime != null ? startTime.format(TIME_FORMATTER) : "-",
-                completed ? "是" : "否");
+                status,
+                pauseInfo);
     }
 }

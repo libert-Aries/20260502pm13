@@ -81,8 +81,9 @@ public class DataPersistence {
     public int calculateDailyFocusTime(String date) {
         List<FocusRecord> records = loadRecordsByDate(date);
         return records.stream()
-                .filter(record -> record.getType() == FocusRecord.RecordType.WORK && record.isCompleted())
-                .mapToInt(FocusRecord::getDuration)
+                .filter(record -> record.getType() == FocusRecord.RecordType.WORK 
+                        && record.getActualWorkSeconds() > 0)
+                .mapToInt(FocusRecord::getActualWorkSeconds)
                 .sum();
     }
 
