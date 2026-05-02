@@ -15,6 +15,8 @@ public class TimerCore implements Runnable {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean paused = new AtomicBoolean(false);
+    private final AtomicBoolean stopRequested = new AtomicBoolean(false);
+    private final AtomicBoolean alreadySaved = new AtomicBoolean(false);
     private final Object pauseLock = new Object();
 
     private volatile int remainingSeconds;
@@ -47,6 +49,8 @@ public class TimerCore implements Runnable {
             return;
         }
 
+        stopRequested.set(false);
+        alreadySaved.set(false);
         currentRecord = new FocusRecord(type, totalSeconds, LocalDateTime.now());
         lastTickTime.set(System.currentTimeMillis());
 
@@ -55,20 +59,20 @@ public class TimerCore implements Runnable {
         }
 
         try {
-            while (remainingSeconds > 0 && running.get()) {
+            while (remainingSeconds > 0 && running.get() && !stopRequested.get()) {
                 synchronized (pauseLock) {
-                    while (paused.get() && running.get()) {
+                    while (paused.get() && running.get() && !stopRequested.get()) {
                         try {
                             pauseLock.wait();
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
-                            saveInterruptedRecord();
+                            trySaveInterruptedRecord();
                             return;
                         }
                     }
                 }
 
-                if (!running.get()) {
+                if (stopRequested.get() || !running.get()) {
                     break;
                 }
 
@@ -86,7 +90,7 @@ public class TimerCore implements Runnable {
                         Thread.sleep(sleepTime);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
-                        saveInterruptedRecord();
+                        trySaveInterruptedRecord();
                         return;
                     }
                 }
@@ -94,16 +98,13 @@ public class TimerCore implements Runnable {
                 updateRemainingSeconds();
             }
 
-            if (remainingSeconds <= 0 && running.get()) {
+            if (remainingSeconds <= 0 && running.get() && !stopRequested.get()) {
                 completeTimer();
             }
         } finally {
-            if (running.getAndSet(false)) {
-                if (remainingSeconds < totalSeconds && remainingSeconds > 0) {
-                    saveInterruptedRecord();
-                }
-            }
+            running.set(false);
             paused.set(false);
+            trySaveInterruptedRecord();
         }
     }
 
@@ -135,6 +136,7 @@ public class TimerCore implements Runnable {
         currentRecord.setCompleted(true);
         currentRecord.setActualWorkSeconds(totalSeconds);
         dataPersistence.saveRecord(currentRecord);
+        alreadySaved.set(true);
 
         if (callback != null) {
             callback.onTick(0);
@@ -142,7 +144,11 @@ public class TimerCore implements Runnable {
         }
     }
 
-    private void saveInterruptedRecord() {
+    private void trySaveInterruptedRecord() {
+        if (alreadySaved.get()) {
+            return;
+        }
+
         if (currentRecord == null) {
             return;
         }
@@ -156,6 +162,7 @@ public class TimerCore implements Runnable {
         currentRecord.setInterrupted(true);
         currentRecord.setActualWorkSeconds(workDone);
         dataPersistence.saveRecord(currentRecord);
+        alreadySaved.set(true);
 
         if (callback != null) {
             callback.onStop(currentRecord);
@@ -196,7 +203,7 @@ public class TimerCore implements Runnable {
     }
 
     public void stop() {
-        running.set(false);
+        stopRequested.set(true);
         if (paused.get()) {
             synchronized (pauseLock) {
                 pauseLock.notifyAll();

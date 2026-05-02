@@ -1,5 +1,7 @@
 package com.timer.entity;
 
+import com.google.gson.annotations.SerializedName;
+
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 
@@ -9,7 +11,10 @@ public class FocusRecord {
 
     private String id;
     private RecordType type;
+    
+    @SerializedName(value = "totalDuration", alternate = "duration")
     private int totalDuration;
+    
     private int actualWorkSeconds;
     private LocalDateTime startTime;
     private LocalDateTime endTime;
