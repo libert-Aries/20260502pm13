@@ -5,6 +5,7 @@ import com.timer.persistence.DataPersistence;
 
 import java.time.LocalDateTime;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class TimerCore implements Runnable {
     private final FocusRecord.RecordType type;
@@ -16,8 +17,11 @@ public class TimerCore implements Runnable {
     private final AtomicBoolean paused = new AtomicBoolean(false);
     private final Object pauseLock = new Object();
 
-    private int remainingSeconds;
+    private volatile int remainingSeconds;
     private FocusRecord currentRecord;
+
+    private final AtomicLong lastTickTime = new AtomicLong(0);
+    private final AtomicLong pauseStartTime = new AtomicLong(0);
 
     public interface TimerCallback {
         void onTick(int remainingSeconds);
@@ -25,7 +29,7 @@ public class TimerCore implements Runnable {
         void onPause();
         void onResume();
         void onComplete(FocusRecord record);
-        void onStop();
+        void onStop(FocusRecord record);
         void onReminder();
     }
 
@@ -44,6 +48,7 @@ public class TimerCore implements Runnable {
         }
 
         currentRecord = new FocusRecord(type, totalSeconds, LocalDateTime.now());
+        lastTickTime.set(System.currentTimeMillis());
 
         if (callback != null) {
             callback.onStart(type, totalSeconds);
@@ -57,6 +62,7 @@ public class TimerCore implements Runnable {
                             pauseLock.wait();
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
+                            saveInterruptedRecord();
                             return;
                         }
                     }
@@ -74,34 +80,94 @@ public class TimerCore implements Runnable {
                     callback.onReminder();
                 }
 
-                try {
-                    Thread.sleep(1000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
+                long sleepTime = calculateSleepTime();
+                if (sleepTime > 0) {
+                    try {
+                        Thread.sleep(sleepTime);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        saveInterruptedRecord();
+                        return;
+                    }
                 }
 
-                remainingSeconds--;
+                updateRemainingSeconds();
             }
 
             if (remainingSeconds <= 0 && running.get()) {
-                currentRecord.setEndTime(LocalDateTime.now());
-                currentRecord.setCompleted(true);
-                dataPersistence.saveRecord(currentRecord);
-
-                if (callback != null) {
-                    callback.onTick(0);
-                    callback.onComplete(currentRecord);
-                }
+                completeTimer();
             }
         } finally {
-            running.set(false);
+            if (running.getAndSet(false)) {
+                if (remainingSeconds < totalSeconds && remainingSeconds > 0) {
+                    saveInterruptedRecord();
+                }
+            }
             paused.set(false);
+        }
+    }
+
+    private long calculateSleepTime() {
+        long now = System.currentTimeMillis();
+        long elapsed = now - lastTickTime.get();
+        long targetSleep = 1000 - elapsed;
+        return Math.max(1, Math.min(targetSleep, 1000));
+    }
+
+    private void updateRemainingSeconds() {
+        long now = System.currentTimeMillis();
+        long lastTime = lastTickTime.getAndSet(now);
+        long elapsedMillis = now - lastTime;
+
+        if (elapsedMillis >= 1000) {
+            int elapsedSeconds = (int) (elapsedMillis / 1000);
+            remainingSeconds = Math.max(0, remainingSeconds - elapsedSeconds);
+
+            long adjustment = elapsedMillis % 1000;
+            if (adjustment > 0) {
+                lastTickTime.addAndGet(-adjustment);
+            }
+        }
+    }
+
+    private void completeTimer() {
+        currentRecord.setEndTime(LocalDateTime.now());
+        currentRecord.setCompleted(true);
+        currentRecord.setActualWorkSeconds(totalSeconds);
+        dataPersistence.saveRecord(currentRecord);
+
+        if (callback != null) {
+            callback.onTick(0);
+            callback.onComplete(currentRecord);
+        }
+    }
+
+    private void saveInterruptedRecord() {
+        if (currentRecord == null) {
+            return;
+        }
+
+        int workDone = totalSeconds - remainingSeconds;
+        if (workDone <= 0) {
+            return;
+        }
+
+        currentRecord.setEndTime(LocalDateTime.now());
+        currentRecord.setInterrupted(true);
+        currentRecord.setActualWorkSeconds(workDone);
+        dataPersistence.saveRecord(currentRecord);
+
+        if (callback != null) {
+            callback.onStop(currentRecord);
         }
     }
 
     public void pause() {
         if (paused.compareAndSet(false, true)) {
+            pauseStartTime.set(System.currentTimeMillis());
+            if (currentRecord != null) {
+                currentRecord.incrementPauseCount();
+            }
             if (callback != null) {
                 callback.onPause();
             }
@@ -110,6 +176,16 @@ public class TimerCore implements Runnable {
 
     public void resume() {
         if (paused.compareAndSet(true, false)) {
+            long pauseEndTime = System.currentTimeMillis();
+            long pausedMillis = pauseEndTime - pauseStartTime.get();
+            int pausedSeconds = (int) (pausedMillis / 1000);
+
+            if (currentRecord != null && pausedSeconds > 0) {
+                currentRecord.addPauseSeconds(pausedSeconds);
+            }
+
+            lastTickTime.set(System.currentTimeMillis());
+
             synchronized (pauseLock) {
                 pauseLock.notifyAll();
             }
@@ -120,14 +196,10 @@ public class TimerCore implements Runnable {
     }
 
     public void stop() {
-        if (running.compareAndSet(true, false)) {
-            if (paused.get()) {
-                synchronized (pauseLock) {
-                    pauseLock.notifyAll();
-                }
-            }
-            if (callback != null) {
-                callback.onStop();
+        running.set(false);
+        if (paused.get()) {
+            synchronized (pauseLock) {
+                pauseLock.notifyAll();
             }
         }
     }
@@ -150,6 +222,10 @@ public class TimerCore implements Runnable {
 
     public FocusRecord.RecordType getType() {
         return type;
+    }
+
+    public FocusRecord getCurrentRecord() {
+        return currentRecord;
     }
 
     public static String formatTime(int seconds) {
